@@ -1,0 +1,474 @@
+"""
+TRABAJO PRACTICO N"2
+
+MATERIA: INTELIGENCIA ARTIFICIAL
+ALUMNO: CRISTIAN DIACO
+UNIVERSIDAD: SIGLO 21
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+import time
+from typing import Tuple, List, Optional
+import math
+
+
+class RobotIndustrial:
+    """
+    Simulación de un robot industrial que debe encontrar el punto de montaje
+    desplazado en un block de motor.
+    """
+
+    def __init__(self, target_position: float, increment: float = 2.0):
+        """
+        Inicializa el robot industrial.
+
+        Args:
+            target_position: Posición real del punto de montaje (desplazamiento)
+            increment: Incremento de movimiento en cada paso (mm)
+        """
+        self.target_position = target_position
+        self.increment = increment
+        self.current_position = 0.0
+        self.movements = []  # Historial de movimientos
+        self.measurements = []  # Historial de mediciones
+        self.search_time = 0.0
+
+        # Simular el relieve del block para la función heurística
+        self.surface_profile = self._generate_surface_profile()
+
+    def _generate_surface_profile(self) -> dict:
+        """
+        Genera un perfil de superficie simulado del block.
+        El punto de montaje está en el centro de un anillo prominente.
+        """
+        profile = {}
+        for x in np.arange(-50, 51, 0.5):  # Rango de -50mm a +50mm
+            # Distancia al punto objetivo
+            distance_to_target = abs(x - self.target_position)
+
+            # Simular anillo prominente: altura máxima en el centro, decae con la distancia
+            if distance_to_target <= 5:  # Dentro del anillo (radio 5mm)
+                height = 10 - (distance_to_target ** 2) / 2.5  # Parábola invertida
+            else:
+                height = 2 + np.random.normal(0, 0.5)  # Superficie base con ruido
+
+            profile[x] = max(0, height)  # No alturas negativas
+
+        return profile
+
+    def measure_surface(self, position: float) -> float:
+        """
+        Simula la medición de altura de la superficie en una posición dada.
+
+        Args:
+            position: Posición donde medir (mm)
+
+        Returns:
+            Altura de la superficie en esa posición
+        """
+        # Redondear a la precisión del perfil
+        rounded_pos = round(position * 2) / 2  # Precisión de 0.5mm
+        return self.surface_profile.get(rounded_pos, 2.0)  # Altura base si no existe
+
+    def is_target_found(self, position: float, tolerance: float = 1.0) -> bool:
+        """
+        Verifica si se encontró el punto objetivo.
+
+        Args:
+            position: Posición actual
+            tolerance: Tolerancia permitida (mm)
+
+        Returns:
+            True si se encontró el objetivo
+        """
+        return abs(position - self.target_position) <= tolerance
+
+    def reset_search(self):
+        """Reinicia el robot para una nueva búsqueda."""
+        self.current_position = 0.0
+        self.movements = []
+        self.measurements = []
+        self.search_time = 0.0
+
+
+class BusquedaExhaustiva:
+    """Implementación de búsqueda exhaustiva para el robot industrial."""
+
+    def __init__(self, robot: RobotIndustrial):
+        self.robot = robot
+        self.max_range = 50.0  # Rango máximo de búsqueda (mm)
+
+    def buscar(self) -> Tuple[bool, float, int]:
+        """
+        Ejecuta la búsqueda exhaustiva.
+
+        Returns:
+            Tuple con (éxito, posición_encontrada, número_de_movimientos)
+        """
+        start_time = time.time()
+        self.robot.reset_search()
+
+        movimientos = 0
+        step = 1  # Contador de pasos
+
+        print("=== BÚSQUEDA EXHAUSTIVA ===")
+        print(f"Objetivo real en: {self.robot.target_position:.1f}mm")
+        print("Iniciando búsqueda...")
+
+        # Verificar posición inicial
+        if self.robot.is_target_found(0.0):
+            print("¡Objetivo encontrado en la posición inicial!")
+            return True, 0.0, 0
+
+        # Búsqueda alternando derecha e izquierda
+        while step * self.robot.increment <= self.max_range:
+            # Movimiento hacia la derecha
+            nueva_posicion = step * self.robot.increment
+            self.robot.current_position = nueva_posicion
+            movimientos += 1
+
+            print(f"Movimiento {movimientos}: Posición {nueva_posicion:.1f}mm (derecha)")
+            self.robot.movements.append(nueva_posicion)
+
+            if self.robot.is_target_found(nueva_posicion):
+                end_time = time.time()
+                self.robot.search_time = end_time - start_time
+                print(f"¡OBJETIVO ENCONTRADO en {nueva_posicion:.1f}mm!")
+                print(f"Movimientos realizados: {movimientos}")
+                print(f"Tiempo transcurrido: {self.robot.search_time:.2f} segundos")
+                return True, nueva_posicion, movimientos
+
+            # Movimiento hacia la izquierda (si no es el primer paso)
+            if step > 0:
+                nueva_posicion = -step * self.robot.increment
+                self.robot.current_position = nueva_posicion
+                movimientos += 1
+
+                print(f"Movimiento {movimientos}: Posición {nueva_posicion:.1f}mm (izquierda)")
+                self.robot.movements.append(nueva_posicion)
+
+                if self.robot.is_target_found(nueva_posicion):
+                    end_time = time.time()
+                    self.robot.search_time = end_time - start_time
+                    print(f"¡OBJETIVO ENCONTRADO en {nueva_posicion:.1f}mm!")
+                    print(f"Movimientos realizados: {movimientos}")
+                    print(f"Tiempo transcurrido: {self.robot.search_time:.2f} segundos")
+                    return True, nueva_posicion, movimientos
+
+            step += 1
+
+        end_time = time.time()
+        self.robot.search_time = end_time - start_time
+        print(f"Búsqueda fallida después de {movimientos} movimientos")
+        return False, 0.0, movimientos
+
+
+class BusquedaHeuristica:
+    """Implementación de búsqueda heurística para el robot industrial."""
+
+    def __init__(self, robot: RobotIndustrial):
+        self.robot = robot
+        self.max_iterations = 20  # Máximo número de iteraciones
+
+    def funcion_heuristica(self, position: float) -> float:
+        """
+        Función heurística que estima la distancia al objetivo.
+        Basada en la altura de la superficie (anillo prominente).
+
+        Args:
+            position: Posición actual
+
+        Returns:
+            Valor heurístico (menor valor = más cerca del objetivo)
+        """
+        altura_medida = self.robot.measure_surface(position)
+        altura_objetivo = 10.0  # Altura esperada en el punto de montaje
+
+        # La heurística es la diferencia absoluta con la altura objetivo
+        return abs(altura_objetivo - altura_medida)
+
+    def obtener_gradiente(self, position: float, delta: float = 0.5) -> float:
+        """
+        Calcula el gradiente de la función heurística para determinar la dirección.
+
+        Args:
+            position: Posición actual
+            delta: Incremento para calcular el gradiente
+
+        Returns:
+            Gradiente (positivo = ir a la derecha, negativo = ir a la izquierda)
+        """
+        h_izquierda = self.funcion_heuristica(position - delta)
+        h_derecha = self.funcion_heuristica(position + delta)
+
+        # Retorna la dirección que minimiza la heurística
+        return h_izquierda - h_derecha
+
+    def buscar(self) -> Tuple[bool, float, int]:
+        """
+        Ejecuta la búsqueda heurística.
+
+        Returns:
+            Tuple con (éxito, posición_encontrada, número_de_movimientos)
+        """
+        start_time = time.time()
+        self.robot.reset_search()
+
+        posicion_actual = 0.0
+        movimientos = 0
+
+        print("=== BÚSQUEDA HEURÍSTICA ===")
+        print(f"Objetivo real en: {self.robot.target_position:.1f}mm")
+        print("Iniciando búsqueda inteligente...")
+
+        for iteracion in range(self.max_iterations):
+            # Calcular valor heurístico actual
+            h_actual = self.funcion_heuristica(posicion_actual)
+            altura_actual = self.robot.measure_surface(posicion_actual)
+
+            print(f"Iteración {iteracion + 1}: Posición {posicion_actual:.1f}mm")
+            print(f"  Altura superficie: {altura_actual:.2f}mm, Heurística: {h_actual:.2f}")
+
+            self.robot.movements.append(posicion_actual)
+            self.robot.measurements.append(altura_actual)
+
+            # Verificar si encontramos el objetivo
+            if self.robot.is_target_found(posicion_actual):
+                end_time = time.time()
+                self.robot.search_time = end_time - start_time
+                print(f"¡OBJETIVO ENCONTRADO en {posicion_actual:.1f}mm!")
+                print(f"Movimientos realizados: {movimientos}")
+                print(f"Tiempo transcurrido: {self.robot.search_time:.2f} segundos")
+                return True, posicion_actual, movimientos
+
+            # Si la heurística es muy pequeña, estamos cerca
+            if h_actual < 0.5:
+                # Búsqueda local fina
+                for ajuste in [-1.0, -0.5, 0.5, 1.0]:
+                    nueva_pos = posicion_actual + ajuste
+                    movimientos += 1
+                    if self.robot.is_target_found(nueva_pos):
+                        end_time = time.time()
+                        self.robot.search_time = end_time - start_time
+                        print(f"¡OBJETIVO ENCONTRADO en {nueva_pos:.1f}mm (búsqueda fina)!")
+                        print(f"Movimientos realizados: {movimientos}")
+                        print(f"Tiempo transcurrido: {self.robot.search_time:.2f} segundos")
+                        return True, nueva_pos, movimientos
+
+            # Calcular gradiente para determinar dirección
+            gradiente = self.obtener_gradiente(posicion_actual)
+
+            # Determinar paso y dirección
+            if abs(gradiente) > 2:
+                paso = self.robot.increment * 2  # Paso grande si estamos lejos
+            else:
+                paso = self.robot.increment  # Paso normal
+
+            # Moverse en la dirección del gradiente
+            if gradiente > 0:
+                posicion_actual += paso
+                direccion = "derecha"
+            elif gradiente < 0:
+                posicion_actual -= paso
+                direccion = "izquierda"
+            else:
+                # Si el gradiente es 0, explorar alrededor
+                posicion_actual += paso if iteracion % 2 == 0 else -paso
+                direccion = "exploración"
+
+            print(f"  Gradiente: {gradiente:.2f} → Moviendo {paso:.1f}mm hacia {direccion}")
+            movimientos += 1
+
+        end_time = time.time()
+        self.robot.search_time = end_time - start_time
+        print(f"Búsqueda fallida después de {movimientos} movimientos")
+        return False, posicion_actual, movimientos
+
+
+def visualizar_resultados(robot: RobotIndustrial, titulo: str):
+    """
+    Visualiza los resultados de la búsqueda.
+
+    Args:
+        robot: Instancia del robot con historial de movimientos
+        titulo: Título para el gráfico
+    """
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))
+
+    # Gráfico 1: Perfil de superficie y movimientos
+    positions = np.arange(-30, 31, 0.5)
+    heights = [robot.measure_surface(pos) for pos in positions]
+
+    ax1.plot(positions, heights, 'b-', linewidth=2, label='Perfil de superficie')
+    ax1.axvline(x=robot.target_position, color='red', linestyle='--',
+                linewidth=2, label=f'Objetivo real ({robot.target_position}mm)')
+
+    # Marcar movimientos realizados
+    if robot.movements:
+        movement_heights = [robot.measure_surface(pos) for pos in robot.movements]
+        ax1.scatter(robot.movements, movement_heights, color='orange',
+                    s=100, alpha=0.7, label='Posiciones exploradas')
+
+        # Numerar los movimientos
+        for i, (pos, height) in enumerate(zip(robot.movements, movement_heights)):
+            ax1.annotate(f'{i + 1}', (pos, height), xytext=(5, 5),
+                         textcoords='offset points', fontsize=8)
+
+    ax1.set_xlabel('Posición (mm)')
+    ax1.set_ylabel('Altura superficie (mm)')
+    ax1.set_title(f'{titulo} - Perfil de Superficie y Exploración')
+    ax1.grid(True, alpha=0.3)
+    ax1.legend()
+
+    # Gráfico 2: Evolución de la búsqueda
+    if robot.movements:
+        ax2.plot(range(len(robot.movements)), robot.movements, 'go-',
+                 linewidth=2, markersize=6, label='Trayectoria de búsqueda')
+        ax2.axhline(y=robot.target_position, color='red', linestyle='--',
+                    linewidth=2, label=f'Objetivo ({robot.target_position}mm)')
+        ax2.set_xlabel('Número de Movimiento')
+        ax2.set_ylabel('Posición (mm)')
+        ax2.set_title(f'{titulo} - Evolución de la Búsqueda')
+        ax2.grid(True, alpha=0.3)
+        ax2.legend()
+
+    plt.tight_layout()
+    plt.show()
+
+
+def ejecutar_comparacion():
+    """Ejecuta una comparación completa entre ambos métodos."""
+
+    # Configuración del escenario
+    desplazamiento_objetivo = 15.0  # mm
+    incremento = 2.0  # mm
+
+    print("=" * 60)
+    print("SIMULACIÓN DE BÚSQUEDA EN ROBOT INDUSTRIAL")
+    print("=" * 60)
+    print(f"Escenario: Block desplazado {desplazamiento_objetivo}mm hacia la derecha")
+    print(f"Incremento de búsqueda: {incremento}mm")
+    print(f"Tolerancia: ±1.0mm")
+    print()
+
+    # Crear robot
+    robot = RobotIndustrial(target_position=desplazamiento_objetivo, increment=incremento)
+
+    # BÚSQUEDA EXHAUSTIVA
+    print("\n" + "=" * 40)
+    busqueda_exhaustiva = BusquedaExhaustiva(robot)
+    exito_exhaustiva, pos_encontrada_exhaustiva, movimientos_exhaustiva = busqueda_exhaustiva.buscar()
+
+    # Guardar resultados para visualización
+    movimientos_exhaustiva_hist = robot.movements.copy()
+    tiempo_exhaustiva = robot.search_time
+
+    print("\n" + "=" * 40)
+
+    # BÚSQUEDA HEURÍSTICA
+    busqueda_heuristica = BusquedaHeuristica(robot)
+    exito_heuristica, pos_encontrada_heuristica, movimientos_heuristica = busqueda_heuristica.buscar()
+
+    # Guardar resultados
+    movimientos_heuristica_hist = robot.movements.copy()
+    tiempo_heuristica = robot.search_time
+
+    # RESUMEN COMPARATIVO
+    print("\n" + "=" * 60)
+    print("RESUMEN COMPARATIVO")
+    print("=" * 60)
+
+    print(f"{'Método':<20} {'Éxito':<8} {'Posición':<12} {'Movimientos':<12} {'Tiempo':<10}")
+    print("-" * 62)
+    print(f"{'Exhaustiva':<20} {'Sí' if exito_exhaustiva else 'No':<8} "
+          f"{pos_encontrada_exhaustiva:>8.1f}mm {movimientos_exhaustiva:>8} "
+          f"{tiempo_exhaustiva:>8.2f}s")
+    print(f"{'Heurística':<20} {'Sí' if exito_heuristica else 'No':<8} "
+          f"{pos_encontrada_heuristica:>8.1f}mm {movimientos_heuristica:>8} "
+          f"{tiempo_heuristica:>8.2f}s")
+
+    if exito_exhaustiva and exito_heuristica:
+        mejora_movimientos = ((movimientos_exhaustiva - movimientos_heuristica) / movimientos_exhaustiva) * 100
+        mejora_tiempo = ((tiempo_exhaustiva - tiempo_heuristica) / tiempo_exhaustiva) * 100
+
+        print(f"\nMejora de la búsqueda heurística:")
+        print(f"  - Reducción de movimientos: {mejora_movimientos:.1f}%")
+        print(f"  - Reducción de tiempo: {mejora_tiempo:.1f}%")
+
+    # Visualizaciones
+    if exito_exhaustiva:
+        robot.movements = movimientos_exhaustiva_hist
+        visualizar_resultados(robot, "Búsqueda Exhaustiva")
+
+    if exito_heuristica:
+        robot.movements = movimientos_heuristica_hist
+        visualizar_resultados(robot, "Búsqueda Heurística")
+
+
+# Función para ejecutar diferentes escenarios
+def probar_diferentes_escenarios():
+    """Prueba ambos métodos con diferentes desplazamientos."""
+
+    escenarios = [5.0, 12.0, -8.0, 25.0, -18.0]  # Diferentes desplazamientos
+
+    print("\n" + "=" * 80)
+    print("ANÁLISIS DE MÚLTIPLES ESCENARIOS")
+    print("=" * 80)
+
+    resultados = []
+
+    for i, desplazamiento in enumerate(escenarios, 1):
+        print(f"\n--- ESCENARIO {i}: Desplazamiento {desplazamiento}mm ---")
+
+        robot = RobotIndustrial(target_position=desplazamiento, increment=2.0)
+
+        # Búsqueda exhaustiva
+        busqueda_exhaustiva = BusquedaExhaustiva(robot)
+        exito_exh, pos_exh, mov_exh = busqueda_exhaustiva.buscar()
+        tiempo_exh = robot.search_time
+
+        # Búsqueda heurística
+        busqueda_heuristica = BusquedaHeuristica(robot)
+        exito_heu, pos_heu, mov_heu = busqueda_heuristica.buscar()
+        tiempo_heu = robot.search_time
+
+        resultados.append({
+            'desplazamiento': desplazamiento,
+            'exh_movimientos': mov_exh if exito_exh else None,
+            'exh_tiempo': tiempo_exh if exito_exh else None,
+            'heu_movimientos': mov_heu if exito_heu else None,
+            'heu_tiempo': tiempo_heu if exito_heu else None
+        })
+
+    # Tabla resumen
+    print("\n" + "=" * 80)
+    print("TABLA RESUMEN DE TODOS LOS ESCENARIOS")
+    print("=" * 80)
+    print(f"{'Desplaz.':<10} {'Exhaustiva':<20} {'Heurística':<20} {'Mejora':<20}")
+    print(f"{'(mm)':<10} {'Mov. | Tiempo':<20} {'Mov. | Tiempo':<20} {'Mov. | Tiempo':<20}")
+    print("-" * 70)
+
+    for resultado in resultados:
+        despl = resultado['desplazamiento']
+        if resultado['exh_movimientos'] and resultado['heu_movimientos']:
+            mejora_mov = ((resultado['exh_movimientos'] - resultado['heu_movimientos']) /
+                          resultado['exh_movimientos']) * 100
+            mejora_tiempo = ((resultado['exh_tiempo'] - resultado['heu_tiempo']) /
+                             resultado['exh_tiempo']) * 100
+
+            print(f"{despl:>8.1f}  {resultado['exh_movimientos']:>3} | {resultado['exh_tiempo']:>5.2f}s    "
+                  f"{resultado['heu_movimientos']:>3} | {resultado['heu_tiempo']:>5.2f}s    "
+                  f"{mejora_mov:>5.1f}% | {mejora_tiempo:>5.1f}%")
+        else:
+            print(f"{despl:>8.1f}  {'FALLO':<15} {'FALLO':<15} {'N/A':<15}")
+
+
+if __name__ == "__main__":
+    # Ejecutar demostración principal
+    ejecutar_comparacion()
+
+    # Opcional: ejecutar análisis de múltiples escenarios
+    respuesta = input("\n¿Deseas ejecutar el análisis de múltiples escenarios? (s/n): ")
+    if respuesta.lower() in ['s', 'si', 'sí', 'y', 'yes']:
+        probar_diferentes_escenarios()
